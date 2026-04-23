@@ -9,10 +9,6 @@ venv/
 .env/
 .env.*
 
-# Results / generated outputs
-results/
-test_results/
-report.txt
 
 # Logs
 *.log
@@ -32,6 +28,9 @@ Thumbs.db
 build/
 dist/
 *.egg-info/
+
+# Generated output
+results/
 
 # Secrets (if you add later)
 .env

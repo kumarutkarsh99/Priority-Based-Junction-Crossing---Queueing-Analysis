@@ -51,14 +51,6 @@ class PriorityQueueSimulation:
                  random_seed: int = None):
         """
         Initialize simulation parameters
-        
-        Args:
-            lambda1: Arrival rate of high-priority vehicles
-            lambda2: Arrival rate of regular vehicles
-            mu: Service rate
-            policy: 'preemptive' or 'non-preemptive'
-            n_approaches: Number of incoming approaches (for reference)
-            random_seed: Random seed for reproducibility
         """
         self.lambda1 = lambda1
         self.lambda2 = lambda2
@@ -104,9 +96,14 @@ class PriorityQueueSimulation:
     
     def update_queue_statistics(self):
         """Update time-weighted queue length statistics"""
+        # Calculate how long the system was in the PREVIOUS state
         time_delta = self.current_time - self.last_event_time
-        self.area_under_queue_high += len(self.high_priority_queue) * time_delta
-        self.area_under_queue_regular += len(self.regular_queue) * time_delta
+    
+        if time_delta > 0:
+            self.area_under_queue_high += len(self.high_priority_queue) * time_delta
+            self.area_under_queue_regular += len(self.regular_queue) * time_delta
+        
+        # Move the 'last' marker to the current time AFTER the calculation
         self.last_event_time = self.current_time
     
     def initialize_simulation(self, simulation_time: float):
@@ -138,7 +135,6 @@ class PriorityQueueSimulation:
     
     def handle_arrival(self, event: Event, simulation_time: float):
         """Handle vehicle arrival event"""
-        self.update_queue_statistics()
         self.total_vehicles_arrived += 1
         
         # Create vehicle
@@ -204,8 +200,6 @@ class PriorityQueueSimulation:
             # Put back in queue (at front to maintain FCFS within class)
             self.regular_queue.insert(0, self.vehicle_in_service)
             
-            # Remove scheduled departure
-            # (In practice, we'd filter the event queue, but we'll just ignore it)
             self.server_busy = False
             self.vehicle_in_service = None
     
@@ -230,11 +224,9 @@ class PriorityQueueSimulation:
     
     def handle_departure(self, event: Event):
         """Handle vehicle departure event"""
-        self.update_queue_statistics()
-        
         # Complete current vehicle
         if self.vehicle_in_service and self.vehicle_in_service.id == event.vehicle_id:
-            self.vehicle_in_service.departure_time = event.time
+            self.vehicle_in_service.departure_time = self.current_time
             self.completed_vehicles.append(self.vehicle_in_service)
             self.server_busy = False
             self.vehicle_in_service = None
@@ -256,10 +248,6 @@ class PriorityQueueSimulation:
     def run_simulation(self, simulation_time: float, warmup_time: float = 0.0):
         """
         Run the discrete event simulation
-        
-        Args:
-            simulation_time: Total simulation time
-            warmup_time: Warmup period to discard for statistics
         """
         self.initialize_simulation(simulation_time)
         
@@ -271,6 +259,9 @@ class PriorityQueueSimulation:
                 break
             
             self.current_time = event.time
+            
+            # CRITICAL FIX: Update stats BEFORE the handlers modify queue sizes
+            self.update_queue_statistics()
             
             if event.event_type in [EventType.ARRIVAL_HIGH, EventType.ARRIVAL_REGULAR]:
                 self.handle_arrival(event, simulation_time)
@@ -284,10 +275,24 @@ class PriorityQueueSimulation:
     
     def get_statistics(self) -> Dict:
         """Calculate statistics from completed vehicles"""
+        
+        # CRITICAL FIX: Initialize stats dict early to prevent UnboundLocalError
+        stats = {}
+        total_sim_duration = self.current_time 
+    
+        if total_sim_duration > 0:
+            stats['avg_queue_length_high'] = self.area_under_queue_high / total_sim_duration
+            stats['avg_queue_length_regular'] = self.area_under_queue_regular / total_sim_duration
+            stats['avg_queue_length_total'] = (self.area_under_queue_high + 
+                                              self.area_under_queue_regular) / total_sim_duration
+        else:
+            stats['avg_queue_length_high'] = 0.0
+            stats['avg_queue_length_regular'] = 0.0
+            stats['avg_queue_length_total'] = 0.0
+
         if not self.completed_vehicles:
-            return {
-                'error': 'No completed vehicles to analyze'
-            }
+            stats['error'] = 'No completed vehicles to analyze'
+            return stats
         
         # Separate by priority
         high_priority = [v for v in self.completed_vehicles 
@@ -295,12 +300,10 @@ class PriorityQueueSimulation:
         regular = [v for v in self.completed_vehicles 
                   if v.priority == PriorityClass.REGULAR]
         
-        # Calculate statistics
-        stats = {
-            'total_vehicles': len(self.completed_vehicles),
-            'high_priority_count': len(high_priority),
-            'regular_count': len(regular),
-        }
+        # Calculate vehicle counts
+        stats['total_vehicles'] = len(self.completed_vehicles)
+        stats['high_priority_count'] = len(high_priority)
+        stats['regular_count'] = len(regular)
         
         # Waiting times
         if high_priority:
@@ -344,18 +347,6 @@ class PriorityQueueSimulation:
         else:
             stats['system_time_regular'] = {'mean': 0, 'std': 0}
         
-        # Queue lengths (time-averaged)
-        total_time = self.current_time - self.last_event_time
-        if total_time > 0:
-            stats['avg_queue_length_high'] = self.area_under_queue_high / total_time
-            stats['avg_queue_length_regular'] = self.area_under_queue_regular / total_time
-            stats['avg_queue_length_total'] = (self.area_under_queue_high + 
-                                               self.area_under_queue_regular) / total_time
-        else:
-            stats['avg_queue_length_high'] = 0
-            stats['avg_queue_length_regular'] = 0
-            stats['avg_queue_length_total'] = 0
-        
         # Utilization
         stats['utilization'] = {
             'rho1': self.lambda1 / self.mu,
@@ -369,10 +360,6 @@ class PriorityQueueSimulation:
                                               priority_class: int = 1) -> float:
         """
         Calculate empirical probability that waiting time exceeds threshold
-        
-        Args:
-            threshold: Time threshold
-            priority_class: 1 for high-priority, 2 for regular
         """
         if priority_class == 1:
             vehicles = [v for v in self.completed_vehicles 
@@ -387,22 +374,12 @@ class PriorityQueueSimulation:
         violations = sum(1 for v in vehicles if v.waiting_time > threshold)
         return violations / len(vehicles)
 
-
 def run_multiple_simulations(lambda1: float, lambda2: float, mu: float,
                             policy: str, n_runs: int = 30,
                             simulation_time: float = 10000,
                             warmup_time: float = 1000) -> Dict:
     """
     Run multiple simulation replications and aggregate results
-    
-    Args:
-        lambda1: Arrival rate of high-priority vehicles
-        lambda2: Arrival rate of regular vehicles
-        mu: Service rate
-        policy: Priority policy
-        n_runs: Number of simulation runs
-        simulation_time: Simulation time for each run
-        warmup_time: Warmup period
     """
     all_stats = []
     
@@ -445,38 +422,27 @@ def run_multiple_simulations(lambda1: float, lambda2: float, mu: float,
     
     return aggregated
 
-
 if __name__ == "__main__":
     # Example simulation
     print("Running Priority Queue Simulation...")
     print("="*70)
     
-    lambda1 = 2.0
-    lambda2 = 3.0
-    mu = 8.0
+    l1, l2, mu_val = 2.0, 3.0, 8.0
     
-    for policy in ['non-preemptive', 'preemptive']:
-        print(f"\nPolicy: {policy.upper()}")
+    for pol in ['non-preemptive', 'preemptive']:
+        print(f"\nPolicy: {pol.upper()}")
         print("-"*70)
         
-        sim = PriorityQueueSimulation(lambda1, lambda2, mu, policy, random_seed=42)
-        sim.run_simulation(simulation_time=10000, warmup_time=1000)
-        stats = sim.get_statistics()
+        sim_obj = PriorityQueueSimulation(l1, l2, mu_val, pol, random_seed=42)
+        sim_obj.run_simulation(simulation_time=10000, warmup_time=1000)
+        final_stats = sim_obj.get_statistics()
         
-        print(f"Total vehicles completed: {stats['total_vehicles']}")
-        print(f"High-priority: {stats['high_priority_count']}")
-        print(f"Regular: {stats['regular_count']}")
+        print(f"Total vehicles completed: {final_stats.get('total_vehicles', 0)}")
+        print(f"High-priority: {final_stats.get('high_priority_count', 0)}")
+        print(f"Regular: {final_stats.get('regular_count', 0)}")
         print(f"\nWaiting times:")
-        print(f"  High-priority: {stats['waiting_time_high']['mean']:.4f} ± {stats['waiting_time_high']['std']:.4f}")
-        print(f"  Regular: {stats['waiting_time_regular']['mean']:.4f} ± {stats['waiting_time_regular']['std']:.4f}")
+        print(f"  High-priority: {final_stats['waiting_time_high']['mean']:.4f} ± {final_stats['waiting_time_high']['std']:.4f}")
+        print(f"  Regular: {final_stats['waiting_time_regular']['mean']:.4f} ± {final_stats['waiting_time_regular']['std']:.4f}")
         print(f"\nQueue lengths:")
-        print(f"  High-priority: {stats['avg_queue_length_high']:.4f}")
-        print(f"  Regular: {stats['avg_queue_length_regular']:.4f}")
-        
-        # Delay violation
-        threshold = 1.0
-        prob_high = sim.calculate_delay_violation_probability(threshold, 1)
-        prob_regular = sim.calculate_delay_violation_probability(threshold, 2)
-        print(f"\nDelay violation probability (threshold={threshold}):")
-        print(f"  High-priority: {prob_high:.4f}")
-        print(f"  Regular: {prob_regular:.4f}")
+        print(f"  High-priority: {final_stats['avg_queue_length_high']:.4f}")
+        print(f"  Regular: {final_stats['avg_queue_length_regular']:.4f}")
